@@ -1,5 +1,20 @@
 # Changelog — 001-multi-reference-files
 
+## 2026-12-03 — [Bugfix] Honor explicit PNG output for imagine
+
+- **Spec modified:** Story 1 PNG output scenario.
+- **Code modified:** `src/services/image-output.ts` stages the download and converts it with macOS `sips`. `src/services/artifacts.ts` preserves explicit artifact names when requested by the caller.
+- **Regression:** The simulated PoYo JPEG is saved with a PNG signature and the original dimensions.
+- **Author:** Codex.
+
+## 2026-12-03 — [Bugfix] Upload local PoYo references as files
+
+- **Spec modified:** Story 1 upload and failure scenarios, reference URL description.
+- **Code modified:** `src/services/image-input.ts` sends multipart files to temporary storage. `src/services/poyo-media.ts` reports safe status information for provider failures.
+- **AC impacted:** AC-001, AC-003, AC-004.
+- **Verification:** 266 Bun tests passed. Real PoYo edits with synthetic PNGs succeeded on `nano-banana-2-edit`, `nano-banana-2-new-edit` and `nano-banana-edit`. Pixel samples confirmed the requested recoloring and the addition of a motif from the second reference.
+- **Author:** Codex.
+
 ## 2026-05-04 — [feature]: Multi-reference files for imagine/video/motion
 
 - **Type:** Feature

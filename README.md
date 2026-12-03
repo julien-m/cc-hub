@@ -328,11 +328,16 @@ cc-hub imagine "Dashboard dark mode minimal" -o dashboard.png
 cc-hub imagine "Logo for project X" --model google/gemini-3.1-flash-image -o logo.png
 cc-hub imagine "Hero banner" --size 16:9 --resolution 2K -o banner.png
 cc-hub imagine "Transform into watercolor" -i ./photo.png -o watercolor.png
+cc-hub imagine "Change the background to blue" --model google/gemini-3.1-flash-image-edit -i ./photo.png -o edited.png
 cc-hub imagine "Stylize this" -i https://example.com/img.jpg -o styled.png
 cc-hub imagine "Blend two refs" -i ref1.png -i ref2.png -o blend.png
 ```
 
 Downloads the image to `~/.claude-hub/artifacts/` and prints the path to stdout. Use `-o, --output <filename>` to specify a custom filename.
+
+Local references are uploaded to PoYo temporary storage. If an upload fails, the command reports the filename and stops before submitting the generation request.
+
+An explicit `.png` output name or path writes a PNG even when PoYo returns a JPEG.
 
 | Option | Description |
 | --- | --- |

@@ -68,12 +68,17 @@ sequenceDiagram
     participant U as User (CLI)
     participant C as imagine/video command
     participant R as resolveImageInput()
+    participant S as Poyo temporary storage
     participant P as Poyo (generateMedia)
 
     U->>C: imagine "..." -i a -i b -i c -o out
     C->>C: opts.image = [a, b, c]
     loop for each path in opts.image
         C->>R: resolveImageInput(path)
+        opt local file
+            R->>S: POST multipart file to upload/stream
+            S-->>R: Hosted file URL
+        end
         R-->>C: [url] (1-element array)
     end
     C->>C: imageUrls = flatten([[a_url],[b_url],[c_url]])
@@ -326,7 +331,7 @@ This pins the contract; if a future refactor accidentally drops or reorders a fi
 | User repeats the same path twice → double upload to Poyo storage | Low | Wasted bandwidth, no correctness issue | Spec explicitly says no dedup. Document in README only if it surfaces. |
 | Very large N causes Poyo to reject payload | Low | Generation fails | Surface Poyo's verbatim error (no local cap, per spec edge case) |
 | Order of resolution swapped (parallel `Promise.all`) | Medium if "optimized" later | Loss of CLI order, breaks AC-001/AC-002 wording | Plan mandates **sequential** `for...of` resolution in Steps 2/3/4. Tests assert call order. Fail-fast also relies on sequential. |
-| `tryUploadToPoyo` failing for one of N images | Low | One entry falls back to data URI; mixed array | Existing single-file behavior — preserved. Not a regression. |
+| Temporary upload fails for one of N images | Medium | No generation is submitted. Successful uploads expire automatically. | Report the filename and safe status information. Existing HTTP(S) references still pass through. |
 | Help-text wording divergence between commands | Low | AC-006 partial pass | Single shared description string `"... (local path or URL, repeatable)"` reused across commands; test in Step 9 enforces. |
 
 ---

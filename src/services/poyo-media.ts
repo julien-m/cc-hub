@@ -12,15 +12,14 @@ interface TaskStatus {
 	status: "not_started" | "running" | "finished" | "failed";
 	files?: Array<{ file_url: string; file_type: "image" | "video" | "audio" }>;
 	progress?: number;
-	error_message?: string;
 }
 
 interface SubmitResponse {
-	code: number;
-	data: {
-		task_id: string;
-		status: string;
-		error?: { message?: string };
+	code?: unknown;
+	error?: unknown;
+	data?: {
+		task_id?: unknown;
+		error?: unknown;
 	};
 }
 
@@ -65,22 +64,24 @@ export const generateMedia = async (
 		headers,
 		body: JSON.stringify(request),
 		signal: AbortSignal.timeout(30_000),
+	}).catch(() => {
+		throw new Error("Poyo submit error (request failed or timed out)");
 	});
 
 	if (!res.ok) {
-		const err = await res.text();
-		throw new Error(`Poyo submit error (${res.status}): ${err}`);
+		throw new Error(`Poyo submit error (HTTP ${res.status})`);
 	}
 
-	const json = (await res.json()) as SubmitResponse;
+	const json = (await res.json().catch(() => null)) as SubmitResponse | null;
 
-	if (json.code !== 200 || json.data?.error) {
-		const msg = json.data?.error?.message || `Unexpected status code: ${json.code}`;
-		throw new Error(`Poyo submit error: ${msg}`);
+	// Provider error text can echo prompts, signed URLs, or inline input.
+	if (json?.code !== 200 || json.error || json.data?.error) {
+		const reason = Number.isInteger(json?.code) ? `API code ${json?.code}` : "invalid API response";
+		throw new Error(`Poyo submit error (${reason})`);
 	}
 
-	const taskId = json.data.task_id;
-	console.error(`   Task: ${taskId}`);
+	const taskId = json.data?.task_id;
+	if (typeof taskId !== "string" || !taskId) throw new Error("Poyo submit error (missing task ID)");
 
 	return pollTask(taskId, headers, onProgress);
 };
@@ -104,16 +105,22 @@ const pollTask = async (
 	for (let i = 0; i < maxAttempts; i++) {
 		await new Promise((resolve) => setTimeout(resolve, intervalMs));
 
-		const res = await fetch(`https://api.poyo.ai/api/generate/status/${taskId}`, {
+		const res = await fetch(`https://api.poyo.ai/api/generate/status/${encodeURIComponent(taskId)}`, {
 			headers: { Authorization: headers.Authorization },
 			signal: AbortSignal.timeout(30_000),
+		}).catch(() => {
+			throw new Error("Poyo polling error (request failed or timed out)");
 		});
 
 		if (!res.ok) {
-			throw new Error(`Poyo polling error (${res.status})`);
+			throw new Error(`Poyo polling error (HTTP ${res.status})`);
 		}
 
-		const json = (await res.json()) as StatusResponse;
+		const json = (await res.json().catch(() => null)) as StatusResponse | null;
+		if (json?.code !== 200 || !json.data) {
+			const reason = Number.isInteger(json?.code) ? `API code ${json?.code}` : "invalid API response";
+			throw new Error(`Poyo polling error (${reason})`);
+		}
 		const task = json.data;
 
 		if (task.progress !== undefined && task.progress > 0 && onProgress) {
@@ -125,7 +132,7 @@ const pollTask = async (
 		}
 
 		if (task.status === "failed") {
-			throw new Error(`Poyo task failed: ${task.error_message || "unknown error"}`);
+			throw new Error("Poyo task failed during generation");
 		}
 	}
 
@@ -142,11 +149,17 @@ const pollTask = async (
 export const downloadFile = async (url: string, destPath: string): Promise<string> => {
 	const res = await fetch(url, {
 		signal: AbortSignal.timeout(30_000),
+	}).catch(() => {
+		throw new Error("Poyo download failed (request failed or timed out)");
 	});
 	if (!res.ok) {
-		throw new Error(`Download failed (${res.status}): ${url}`);
+		throw new Error(`Poyo download failed (HTTP ${res.status})`);
 	}
-	const buffer = Buffer.from(await res.arrayBuffer());
+	const buffer = Buffer.from(
+		await res.arrayBuffer().catch(() => {
+			throw new Error("Poyo download failed while reading the response");
+		}),
+	);
 	writeFileSync(destPath, buffer);
 	return destPath;
 };

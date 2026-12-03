@@ -25,7 +25,7 @@ import { createVideoCommand } from "./commands/video.ts";
 
 const program = new Command();
 
-program.name("cc-hub").description("All-in-one AI CLI — logs, digest, multi-model").version("0.1.0");
+program.name("cc-hub").description("All-in-one AI CLI — logs, digest, multi-model").version("0.1.2");
 
 program.addCommand(createLogCommand());
 program.addCommand(createMigrateCommand());
