@@ -9,16 +9,23 @@ import { ARTIFACTS_DIR, ensureDirs } from "../infra/paths.ts";
  * @param url - The remote file URL (used to infer extension).
  * @param output - The user-supplied output path or filename.
  * @param defaultExt - Fallback extension when URL has none.
+ * @param options - Preserve the requested filename when the caller controls the output format.
  * @returns Absolute destination path.
  */
-export const resolveOutputPath = (url: string, output: string, defaultExt: string): string => {
+export const resolveOutputPath = (
+	url: string,
+	output: string,
+	defaultExt: string,
+	options?: { preserveName: boolean },
+): string => {
+	const hasPath = output.includes("/") || output.includes("\\");
+	if (hasPath) return output;
+	ensureDirs();
+	if (options?.preserveName) return join(ARTIFACTS_DIR, output);
+
 	const pathname = new URL(url, "https://placeholder").pathname;
 	const ext = pathname.split(".").pop() || defaultExt;
-	const hasPath = output.includes("/") || output.includes("\\");
-	const name = hasPath ? output : `${output.replace(/\.[^.]+$/, "")}.${ext}`;
-	if (hasPath) return name;
-	ensureDirs();
-	return join(ARTIFACTS_DIR, name);
+	return join(ARTIFACTS_DIR, `${output.replace(/\.[^.]+$/, "")}.${ext}`);
 };
 
 /**

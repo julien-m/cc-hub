@@ -1,5 +1,8 @@
-import { describe, expect, it } from "bun:test";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as env from "../../src/services/env.ts";
 import { resolveImageInput, validateImageExtension } from "../../src/services/image-input.ts";
 
 describe("validateImageExtension", () => {
@@ -52,20 +55,53 @@ describe("resolveImageInput", () => {
 		await expect(resolveImageInput("/tmp/nonexistent-image-abc123.png")).rejects.toThrow("Image not found");
 	});
 
-	it("should read a local file and return a data URI or uploaded URL", async () => {
-		const tempPath = "/tmp/cc-hub-test-image.png";
-		const png = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==",
-			"base64",
-		);
-		writeFileSync(tempPath, png);
+	const png = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+		"base64",
+	);
+	const hostedUrl = "https://storage.example.test/temp/reference.png";
+	const expectedEndpoint = "https://api.poyo.ai/api/common/upload/stream";
 
+	it.each([
+		{ name: "hosted URL", status: 200, body: { code: 200, data: { file_url: hostedUrl } }, error: null },
+		{ name: "HTTP rejection", status: 429, body: { detail: "private payload" }, error: "HTTP 429" },
+		{ name: "API rejection", status: 200, body: { code: 400, error: "private payload" }, error: "API code 400" },
+		{
+			name: "invalid URL",
+			status: 200,
+			body: { code: 200, data: { file_url: "data:image/png;base64,private-payload" } },
+			error: "missing usable file URL",
+		},
+	])("handles a local PNG upload with $name", async ({ status, body, error }) => {
+		const directory = mkdtempSync(join(tmpdir(), "cc-hub-image-"));
+		const pngPath = join(directory, "reference.PNG");
+		writeFileSync(pngPath, png);
+		const key = spyOn(env, "getEnv").mockReturnValue("test-key");
+		const fetchMock = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(body, { status }));
 		try {
-			const result = await resolveImageInput(tempPath);
-			expect(result).toHaveLength(1);
-			expect(result[0].startsWith("https://") || result[0].startsWith("data:image/png;base64,")).toBe(true);
+			// Capture the outcome so the wire-contract assertions also run on rejection.
+			const result = await resolveImageInput(pngPath).catch((failure: Error) => failure);
+			const [endpoint, request] = fetchMock.mock.calls[0];
+			expect(endpoint).toBe(expectedEndpoint);
+			expect(request?.method).toBe("POST");
+			const multipart = await new Response(request?.body).formData();
+			const part = multipart.get("file") as File;
+			expect(part.name).toBe("reference.PNG");
+			expect(part.type).toBe("image/png");
+			expect(Buffer.from(await part.arrayBuffer())).toEqual(png);
+			if (error) {
+				expect(result).toBeInstanceOf(Error);
+				const message = (result as Error).message;
+				expect(message).toContain(error);
+				expect(message).toContain("reference.PNG");
+				expect(message).not.toContain("private");
+			} else {
+				expect(result).toEqual([hostedUrl]);
+			}
 		} finally {
-			unlinkSync(tempPath);
+			fetchMock.mockRestore();
+			key.mockRestore();
+			rmSync(directory, { recursive: true, force: true });
 		}
 	});
 });

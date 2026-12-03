@@ -1,12 +1,16 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ARTIFACTS_DIR } from "../../src/infra/paths.ts";
 
 // Captured args (must be mutated in place — mocks close over these references)
 type GenCall = { request: unknown };
 const genCalls: GenCall[] = [];
 const resolveCalls: string[] = [];
 const state = {
+	downloadBehavior: async (target: string): Promise<string> => target,
 	resolveBehavior: async (p: string): Promise<string[]> => [`url-${p.replace(/\.png$/, "")}`],
 };
 
@@ -25,7 +29,6 @@ describe("imagine command", () => {
 	let realPoyoMedia: unknown;
 	let realImageInput: unknown;
 	let realModels: unknown;
-	let realArtifacts: unknown;
 	let realEnv: unknown;
 
 	beforeAll(async () => {
@@ -34,15 +37,14 @@ describe("imagine command", () => {
 		realPoyoMedia = { ...(await import("../../src/services/poyo-media.ts")) };
 		realImageInput = { ...(await import("../../src/services/image-input.ts")) };
 		realModels = { ...(await import("../../src/services/models.ts")) };
-		realArtifacts = { ...(await import("../../src/services/artifacts.ts")) };
 		realEnv = { ...(await import("../../src/services/env.ts")) };
 
 		mock.module("../../src/services/poyo-media.ts", () => ({
 			generateMedia: async (request: unknown, _onProgress?: (n: number) => void) => {
 				genCalls.push({ request });
-				return { files: [{ file_type: "image", file_url: "https://out/img.png" }] };
+				return { files: [{ file_type: "image", file_url: "https://out/img.jpg" }] };
 			},
-			downloadFile: async (_url: string, destPath: string) => destPath,
+			downloadFile: async (_url: string, destPath: string) => state.downloadBehavior(destPath),
 		}));
 		mock.module("../../src/services/image-input.ts", () => ({
 			resolveImageInput: async (path: string) => {
@@ -57,9 +59,6 @@ describe("imagine command", () => {
 			resolveForProvider: (input: string, _provider: string) => input,
 			modelToSlug: (id: string) => id.replace(/\//g, "-"),
 		}));
-		mock.module("../../src/services/artifacts.ts", () => ({
-			resolveOutputPath: (_url: string, output: string, _ext: string) => output,
-		}));
 		mock.module("../../src/services/env.ts", () => ({
 			getEnv: () => undefined,
 		}));
@@ -71,11 +70,11 @@ describe("imagine command", () => {
 		mock.module("../../src/services/poyo-media.ts", () => ({ ...(realPoyoMedia as object) }));
 		mock.module("../../src/services/image-input.ts", () => ({ ...(realImageInput as object) }));
 		mock.module("../../src/services/models.ts", () => ({ ...(realModels as object) }));
-		mock.module("../../src/services/artifacts.ts", () => ({ ...(realArtifacts as object) }));
 		mock.module("../../src/services/env.ts", () => ({ ...(realEnv as object) }));
 	});
 
 	beforeEach(() => {
+		state.downloadBehavior = async (target) => target;
 		genCalls.length = 0;
 		resolveCalls.length = 0;
 		state.resolveBehavior = async (p: string) => [`url-${p.replace(/\.png$/, "")}`];
@@ -94,7 +93,7 @@ describe("imagine command", () => {
 			"-i",
 			"c.png",
 			"-o",
-			"/tmp/out.png",
+			"/tmp/out.jpg",
 			"--model",
 			"test-model",
 		]);
@@ -107,16 +106,49 @@ describe("imagine command", () => {
 	it("AC-003 / FR-006: single -i payload byte-identical to baseline", async () => {
 		state.resolveBehavior = async (_p) => ["url-only"];
 		const cmd = createImagineCommand();
-		await cmd.parseAsync(["node", "imagine", "one ref", "-i", "only.png", "-o", "/tmp/out.png"]);
+		await cmd.parseAsync(["node", "imagine", "one ref", "-i", "only.png", "-o", "/tmp/out.jpg"]);
 
 		expect(genCalls).toHaveLength(1);
 		const baseline = JSON.parse(readFileSync(join(FIXTURES_DIR, "imagine-single-i.json"), "utf-8"));
 		expect(genCalls[0].request).toEqual(baseline);
 	});
 
+	it.skipIf(process.platform !== "darwin")(
+		"writes actual PNG bytes under the requested name for a PoYo JPEG",
+		async () => {
+			const directory = mkdtempSync(join(tmpdir(), "cc-hub-imagine-"));
+			const filename = `imagine-${randomUUID()}.png`;
+			const artifact = join(ARTIFACTS_DIR, filename);
+			const path = join(directory, "retouche.PNG");
+			const downloadedPaths: string[] = [];
+			state.downloadBehavior = async (target) => {
+				downloadedPaths.push(target);
+				copyFileSync(join(FIXTURES_DIR, "imagine-provider.jpg"), target);
+				return target;
+			};
+			try {
+				for (const [output, expected] of [
+					[filename, artifact],
+					[path, path],
+				]) {
+					await createImagineCommand().parseAsync(["node", "imagine", "test format", "-o", output]);
+					const contents = readFileSync(expected);
+					expect(contents.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+					expect(contents.readUInt32BE(16)).toBe(16);
+					expect(contents.readUInt32BE(20)).toBe(12);
+				}
+			} finally {
+				for (const target of [artifact, ...downloadedPaths]) {
+					rmSync(target, { force: true });
+				}
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("AC-003: zero -i produces input without image_urls key", async () => {
 		const cmd = createImagineCommand();
-		await cmd.parseAsync(["node", "imagine", "no ref", "-o", "/tmp/out.png", "--model", "test-model"]);
+		await cmd.parseAsync(["node", "imagine", "no ref", "-o", "/tmp/out.jpg", "--model", "test-model"]);
 		expect(genCalls).toHaveLength(1);
 		const req = genCalls[0].request as { input: Record<string, unknown> };
 		expect("image_urls" in req.input).toBe(false);
@@ -163,7 +195,7 @@ describe("imagine command", () => {
 					"-i",
 					"missing.png",
 					"-o",
-					"/tmp/out.png",
+					"/tmp/out.jpg",
 					"--model",
 					"test-model",
 				]),

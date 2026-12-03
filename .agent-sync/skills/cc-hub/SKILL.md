@@ -110,7 +110,11 @@ cc-hub imagine "Description" -o /tmp/image.png
 cc-hub imagine "Description" --size 16:9 --resolution 2K -o rendu.png
 cc-hub imagine "Watercolor" -i ./photo.png -o result.png   # image de référence
 cc-hub imagine "Blend" -i ref1.png -i ref2.png -o blend.png # `-i` répétable → `image_urls` ordonné
+cc-hub imagine "Change the background to blue" --model google/gemini-3.1-flash-image-edit -i ./photo.png -o edited.png
 ```
+
+Les références locales sont déposées dans le stockage temporaire PoYo. Un échec d’envoi indique le fichier concerné et arrête la commande avant la génération.
+Une sortie demandée en `.png` est encodée en PNG même si PoYo renvoie un JPEG.
 
 `-o` obligatoire. Chemin relatif/absolu respecté ; nom seul → `~/.claude-hub/artifacts/`.
 Modèles : **Read** [`references/models.md`](references/models.md)

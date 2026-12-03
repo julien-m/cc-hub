@@ -1,17 +1,15 @@
 /** Command handler for image generation via Poyo. */
 
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import { Command } from "commander";
 import { exitCode } from "../errors.ts";
 import { collect } from "../infra/option-collectors.ts";
 import { resolvePrompt } from "../infra/prompt.ts";
 import { Spinner } from "../infra/spinner.ts";
-import { resolveOutputPath } from "../services/artifacts.ts";
 import { getEnv } from "../services/env.ts";
 import { resolveImageInput } from "../services/image-input.ts";
+import { saveGeneratedImage } from "../services/image-output.ts";
 import { resolveForProvider } from "../services/models.ts";
-import { downloadFile, generateMedia } from "../services/poyo-media.ts";
+import { generateMedia } from "../services/poyo-media.ts";
 
 interface ImagineOptions {
 	model?: string;
@@ -82,16 +80,12 @@ export const createImagineCommand = (): Command => {
 
 				spinner.update("Downloading...");
 
-				const destPath = resolveOutputPath(imageFile.file_url, opts.output, "png");
-				mkdirSync(dirname(destPath), { recursive: true });
-				await downloadFile(imageFile.file_url, destPath);
+				const destPath = await saveGeneratedImage(imageFile.file_url, opts.output);
 
 				spinner.succeed("Image saved");
 				console.log(destPath);
 			} catch (err) {
-				console.error(
-					`Image generation failed: ${(err as Error).message}. Check the model name and Poyo API credentials.`,
-				);
+				console.error(`Image generation failed: ${(err as Error).message}`);
 				process.exit(exitCode(err, 4));
 			}
 		});

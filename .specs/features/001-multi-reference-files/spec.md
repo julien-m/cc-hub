@@ -70,7 +70,7 @@ Feature: Multi-reference images on imagine and video
   Scenario: Mixing local paths and HTTPS URLs
     Given the user runs "cc-hub video 'animate' -i ./local.png -i https://example.com/r.png -o out.mp4"
     When  the command resolves each reference
-    Then  the local file is uploaded or encoded as data URI
+    Then  the local file is uploaded to Poyo temporary storage and resolved to its hosted URL
     And   the URL is passed through as-is
     And   image_urls preserves the input order
 
@@ -80,6 +80,17 @@ Feature: Multi-reference images on imagine and video
     Then  the command fails fast with a clear error pointing to "missing.png"
     And   no Poyo generation request is sent
     And   the exit code is non-zero
+
+  Scenario: Poyo rejects a local reference upload
+    Given the user runs "cc-hub imagine 'x' -i reference.png -o out.png"
+    When Poyo rejects the upload of "reference.png"
+    Then the command reports the filename and upload failure
+    And no Poyo generation request is sent
+
+  Scenario: Write a generated JPEG as an explicitly requested PNG
+    Given the user runs "cc-hub imagine 'x' -o retouche.png"
+    When Poyo returns a JPEG
+    Then the downloaded image is encoded as PNG and saved as "retouche.png"
 ```
 
 #### User Flow
@@ -270,7 +281,7 @@ flowchart TD
 | Entity | Description | Key Fields |
 |---|---|---|
 | ImageReferenceList | The ordered list of reference inputs collected from repeated `-i` flags | entries (string[]), each entry is a local path or HTTP(S) URL |
-| ResolvedReferenceList | The ordered list of resolved URLs ready for the Poyo `image_urls` field | urls (string[]), each is a Poyo-hosted URL or data URI |
+| ResolvedReferenceList | The ordered list of resolved URLs ready for the Poyo `image_urls` field | urls (string[]), each is a Poyo-hosted URL or a supplied HTTP(S) URL |
 | PoyoMediaPayload (existing) | Body passed to `generateMedia()` | model, input.prompt, input.image_urls (string[]), input.video_url (string, motion only), other model-specific fields |
 
 ---
@@ -291,7 +302,7 @@ flowchart TD
 - **Zero `-i` flags on `imagine`/`video`:** existing behavior preserved — generation runs without `image_urls`. No regression.
 - **Zero `-i` flags on `motion`:** must continue to fail with the existing `requiredOption` error ("required option '-i, --image <path>' not specified" or equivalent). The collector pattern still enforces N >= 1.
 - **Same path passed twice (`-i a.png -i a.png`):** both entries are resolved and forwarded; no deduplication. The model decides what to do with duplicates.
-- **Mix of local paths and URLs:** resolved independently; URLs pass through, local files are uploaded or encoded. Order preserved.
+- **Mix of local paths and URLs:** URLs pass through and local files are uploaded to temporary storage. The request preserves flag order and requires every reference to resolve successfully.
 - **One of N references fails to resolve:** fail fast on first failure, no generation request issued, exit code non-zero, error message names the offending path.
 - **Very large number of references (e.g., 20 images):** no hard cap is introduced by this feature. If the Poyo backend rejects the payload, surface its error verbatim — do not pre-validate count locally.
 - **Unsupported extension on one of the references:** caught by `validateImageExtension()` inside `resolveImageInput()`; failure path is the same as a missing file (AC-004).

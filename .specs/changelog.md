@@ -5,6 +5,10 @@
 
 ---
 
+## 2026-12-03 — [Feature 001] Honor explicit PNG output for imagine
+
+## 2026-12-03 — [Feature 001] Fix PoYo uploads for local media references
+
 ## 2026-10-09 — [Feature 010] Feature: Register four source-backed OpenRouter text models
 <!-- finalize:spec-feature:2026-10-09:ee1c68ea -->
 

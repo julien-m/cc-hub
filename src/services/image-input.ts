@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, extname, resolve } from "node:path";
+import { ConfigError } from "../errors.ts";
 import { getEnv } from "./env.ts";
 
 /** Maps supported image extensions to MIME types. */
@@ -57,12 +58,11 @@ export const validateVideoExtension = (filePath: string): string => {
  * Resolves a local file path or URL into an image_urls array for the Poyo API.
  *
  * - URLs (http/https) are returned as-is.
- * - Local files are read, base64-encoded, and uploaded to Poyo temporary storage.
- *   Falls back to a data URI if upload fails.
+ * - Local files are uploaded to Poyo temporary storage.
  *
  * @param pathOrUrl - A local file path or HTTP(S) URL
  * @returns An array of image URLs for the Poyo API
- * @throws If the local file does not exist or has an unsupported extension
+ * @throws If the local file is missing, unsupported, or cannot be uploaded
  */
 export const resolveImageInput = async (pathOrUrl: string): Promise<string[]> => {
 	if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
@@ -74,25 +74,18 @@ export const resolveImageInput = async (pathOrUrl: string): Promise<string[]> =>
 		throw new Error(`Image not found: ${absPath}`);
 	}
 
-	const mime = validateImageExtension(absPath);
-	const buffer = readFileSync(absPath);
-	const base64 = buffer.toString("base64");
-	const dataUri = `data:${mime};base64,${base64}`;
-
-	const uploaded = await tryUploadToPoyo(dataUri);
-	return [uploaded ?? dataUri];
+	return [await uploadToPoyo(absPath, validateImageExtension(absPath))];
 };
 
 /**
  * Resolves a local file path or URL into a video URL for the Poyo API.
  *
  * - URLs (http/https) are returned as-is.
- * - Local files are read, base64-encoded, and uploaded to Poyo temporary storage.
- *   Falls back to a data URI if upload fails.
+ * - Local files are uploaded to Poyo temporary storage.
  *
  * @param pathOrUrl - A local file path or HTTP(S) URL
  * @returns A video URL for the Poyo API
- * @throws If the local file does not exist or has an unsupported extension
+ * @throws If the local file is missing, unsupported, or cannot be uploaded
  */
 export const resolveVideoInput = async (pathOrUrl: string): Promise<string> => {
 	if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
@@ -104,47 +97,40 @@ export const resolveVideoInput = async (pathOrUrl: string): Promise<string> => {
 		throw new Error(`Video not found: ${absPath}`);
 	}
 
-	const mime = validateVideoExtension(absPath);
-	const buffer = readFileSync(absPath);
-	const base64 = buffer.toString("base64");
-	const dataUri = `data:${mime};base64,${base64}`;
-
-	const uploaded = await tryUploadToPoyo(dataUri);
-	if (!uploaded) {
-		throw new Error("Failed to upload video to Poyo storage — try using a URL instead");
-	}
-	return uploaded;
+	return uploadToPoyo(absPath, validateVideoExtension(absPath));
 };
 
-/**
- * Attempts to upload a media file to Poyo temporary storage.
- * @param dataUri - The base64 data URI to upload
- * @returns The hosted URL on success, null on failure
- */
-const tryUploadToPoyo = async (dataUri: string): Promise<string | null> => {
+// @spec FR-005: Stop when media upload fails — .specs/features/001-multi-reference-files/spec.md#fr-005
+const uploadToPoyo = async (path: string, mime: string): Promise<string> => {
 	const apiKey = getEnv("POYO_API_KEY");
-	if (!apiKey) return null;
+	if (!apiKey) throw new ConfigError("POYO_API_KEY not configured in .env");
 
+	const body = new FormData();
+	body.set("file", Bun.file(path, { type: mime }), basename(path));
+	const label = `Poyo upload failed for ${basename(path)}`;
+	let res: Response;
 	try {
-		const res = await fetch("https://api.poyo.ai/api/common/upload/url", {
+		res = await fetch("https://api.poyo.ai/api/common/upload/stream", {
 			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify({ file_url: dataUri }),
+			headers: { Authorization: `Bearer ${apiKey}` },
+			body,
 			signal: AbortSignal.timeout(30_000),
 		});
-
-		if (!res.ok) return null;
-
-		const json = (await res.json()) as {
-			code: number;
-			data?: { file_url?: string };
-		};
-
-		return json.code === 200 ? (json.data?.file_url ?? null) : null;
 	} catch {
-		return null;
+		throw new Error(`${label} (request failed or timed out)`);
 	}
+
+	if (!res.ok) throw new Error(`${label} (HTTP ${res.status})`);
+	const json = (await res.json().catch(() => null)) as { code?: unknown; data?: { file_url?: unknown } } | null;
+	if (json?.code !== 200) {
+		const reason = Number.isInteger(json?.code) ? `API code ${json?.code}` : "invalid API response";
+		throw new Error(`${label} (${reason})`);
+	}
+
+	// Generation endpoints fetch a hosted URL, so never fall back to inline file data.
+	const fileUrl = json.data?.file_url;
+	if (typeof fileUrl !== "string" || !/^https?:\/\//i.test(fileUrl) || !URL.canParse(fileUrl)) {
+		throw new Error(`${label} (missing usable file URL)`);
+	}
+	return fileUrl;
 };
