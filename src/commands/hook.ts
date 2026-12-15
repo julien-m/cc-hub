@@ -1,4 +1,4 @@
-/** Hook command for portable Claude and Codex SessionStart hooks via agent-sync. */
+/** Hook command for portable Claude and Codex lifecycle hooks via agent-sync. */
 
 import { Command } from "commander";
 import type { SyncOptions } from "../services/agent-sync.ts";
@@ -45,12 +45,12 @@ const printResult = (result: readonly HookSyncEntry[] | readonly string[], optio
  * @returns The configured Commander command.
  */
 export const createHookCommand = (): Command => {
-	const hook = new Command("hook").description("Manage portable Claude/Codex SessionStart hooks via agent-sync");
+	const hook = new Command("hook").description("Manage portable Claude/Codex lifecycle hooks via agent-sync");
 
 	const link = addHookOptions(
 		hook
 			.command("link")
-			.description("Link a SessionStart hook source and merge provider configs")
+			.description("Link a lifecycle hook source and merge provider configs")
 			.argument("<path>", "Hook source directory or script path"),
 		{ scope: "global", targets: "all" },
 	);
@@ -90,12 +90,13 @@ export const createHookCommand = (): Command => {
 	const unlink = addHookOptions(
 		hook
 			.command("unlink")
-			.description("Remove one managed hook command from provider configs")
+			.description("Remove managed hook commands from provider configs")
 			.argument("<name>", "Hook name"),
 		{ scope: "global", targets: "all" },
 	);
+	unlink.option("--remove-canonical", "Remove the canonical directory symlink after removing all provider commands");
 	unlink.action((name: string) => {
-		const options = optionsOf(unlink);
+		const options = unlink.opts<SyncOptions & { readonly removeCanonical?: boolean }>();
 		printResult(unlinkHook(name, options), options);
 	});
 

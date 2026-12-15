@@ -112,6 +112,19 @@ flowchart TD
     D --> E
 ```
 
+### Story 4 - Restore versioned compaction hooks (P1)
+
+**Independent test:** Link a manifest declaring Codex PreCompact and PostCompact in an isolated HOME, remove one entry, repair twice, then unlink. Verify the unrelated hooks and Claude config are preserved.
+
+```gherkin
+Feature: Compaction hook installation
+  Scenario: Reinstall selected compaction events
+    Given a versioned hook declares Codex PreCompact and PostCompact
+    When  the canonical hook is linked and subsequent sync repairs run
+    Then  both commands are installed once in the correct events
+    And   unrelated hooks and the other provider config are preserved
+```
+
 ## Acceptance Criteria
 
 | ID | Given | When | Then | Priority | Story |
@@ -125,6 +138,8 @@ flowchart TD
 | AC-007 | hook commands/options are added | the change is committed | `README.md` and `.agent-sync/skills/cc-hub/SKILL.md` document hook roots, commands, and subagent propagation note | P1 | Documentation |
 | AC-008 | temporary HOME/project dirs are used | tests run | config preservation, idempotence, targets, status, repair, unlink, and sync aggregation are covered without touching real provider configs | P1 | Testing |
 
+| AC-009 | a valid manifest declares provider compaction hooks | link/status/repair/unlink runs | only the declared entries are managed and existing commands are preserved | P1 | Story 4 |
+
 ## Functional Requirements
 
 | ID | Requirement | Maps To |
@@ -136,6 +151,8 @@ flowchart TD
 | FR-005 | Aggregate sync run/status/repair MUST include hook artifacts. | AC-006 |
 | FR-006 | Documentation MUST describe canonical hook structure, provider config behavior, and delegation/subagent propagation boundaries. | AC-007 |
 | FR-007 | Automated tests MUST cover isolated filesystem and config behavior for Claude and Codex targets. | AC-008 |
+
+| FR-008 | Manifest hooks MUST support PreCompact and PostCompact per target. Packages without a manifest and packages using the legacy shared SessionStart dispatcher retain their existing bindings. | AC-009 |
 
 ## Key Entities
 
