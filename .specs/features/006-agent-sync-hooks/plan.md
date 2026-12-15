@@ -92,6 +92,13 @@ stateDiagram-v2
 
 No persistent database entities are introduced.
 
+## Compaction event support
+
+- Resolve declared events and scripts in the existing hook service at the filesystem boundary. Validate the manifest before publishing commands, and use the same event and script pairs for status, repair and unlink.
+- Preserve the existing shared SessionStart dispatcher for packages that already publish one through the legacy fallback.
+- Verify provider selection, config preservation, repeat sync, missing-entry repair and unlink in isolated HOME directories. Verify manifest and CLI help documentation with the full typecheck and suite.
+- Scope this feature to installation. Main-thread identification and the context-relay decision belong to the hook package.
+
 ## Implementation Plan
 
 1. Add `src/services/agent-sync-hooks.ts` with canonical path helpers, provider config merge, status, repair, unlink, and formatting.

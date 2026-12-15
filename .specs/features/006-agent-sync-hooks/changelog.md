@@ -1,5 +1,11 @@
 # Changelog - Agent Sync Hooks
 
+## 2026-12-15 — [feature]: Install provider compaction hooks
+
+- Add manifest-driven PreCompact and PostCompact commands and preserve legacy SessionStart dispatchers.
+- Verify isolated install, repair, unlink and stale-checkout cleanup against existing provider configs.
+- Related acceptance criteria AC-002, AC-003, AC-007 and AC-009.
+
 ## 2026-06-30 — [feature]: Implement hook sync
 
 - **Type:** Feature

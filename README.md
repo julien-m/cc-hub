@@ -627,11 +627,11 @@ Hooks use a distinct canonical source directory and merge into user-level provid
 ```text
 .agent-sync/hooks/<name>/session-start.sh  # project canonical hook
 ~/.agent-sync/hooks/<name>/session-start.sh # global canonical hook
-~/.claude/settings.json                    # Claude hooks.SessionStart merge target
-~/.codex/hooks.json                        # Codex hooks.SessionStart merge target
+~/.claude/settings.json                    # Claude hook config merge target
+~/.codex/hooks.json                        # Codex hook config merge target
 ```
 
-`hook link` supports source directories such as `projects/core/kit/hooks/workflow-router/`. The hook source should contain `session-start.sh`, `hook.sh`, or `<name>.sh`; cc-hub configures a portable `bash '<canonical-script>'` `SessionStart` command for Claude and Codex. Config writes are idempotent and preserve existing `PreToolUse`, `Stop`, and unrelated `SessionStart` hooks. Subagents/workers do not automatically inherit a parent session's hook-injected routing context; briefs must copy the active routing instruction or re-detect the target repo.
+`hook link` supports source directories such as `projects/core/kit/hooks/workflow-router/`. A legacy package uses `session-start.sh`, `hook.sh`, or `<name>.sh` for `SessionStart`. A package manifest can also declare `PreCompact` and `PostCompact` using entries under `hooks`. Each entry names an `event`, a `target` (`auto`, `claude-code` or `codex`), and a package-relative `command` shell script. Each provider uses its specific entry when present, with `auto` as fallback. Existing shared SessionStart dispatcher bindings remain in place. Config writes preserve unrelated commands and can be repeated without duplicates. Use `hook unlink <name> --targets all --remove-canonical` to remove provider bindings and a canonical directory symlink so sync cannot reinstall it. Subagents/workers do not automatically inherit a parent session's hook-injected routing context; briefs must copy the active routing instruction or re-detect the target repo.
 
 ```bash
 # Skills
@@ -657,7 +657,7 @@ cc-hub rule status --scope all --targets all
 cc-hub rule repair --scope project --targets all
 cc-hub rule unlink api --scope project --targets all
 
-# Hooks (source = directory or script with SessionStart shell entry)
+# Hooks (source = directory with manifest or legacy SessionStart hook)
 cc-hub hook link ./projects/core/kit/hooks/workflow-router --scope global --targets all
 cc-hub hook list --scope global
 cc-hub hook status --scope all --targets all
@@ -812,7 +812,7 @@ cc-hub/
       skill.js             # portable skill link, list, status, repair, unlink
       command.js           # command link, list, unlink
       rule.js              # portable rule build, link, list, status, repair, unlink
-      hook.js              # portable SessionStart hook link, list, status, repair, unlink
+      hook.js              # portable lifecycle hook link, list, status, repair, unlink
       agent.js             # portable agent create, build, link, status, repair
       claude-link.js       # legacy Claude command/rule linking logic
     db/
@@ -825,7 +825,7 @@ cc-hub/
       image-input.ts       # resolve local image path or URL for Poyo API
       agent-sync.js        # provider registry, agent rendering, symlink sync
       agent-sync-rules.js  # portable rule generation for Claude and Codex
-      agent-sync-hooks.js  # portable SessionStart hook config merge for Claude and Codex
+      agent-sync-hooks.js  # portable lifecycle hook config merge for Claude and Codex
       agent-sync-migrate.js # provider folder migration to agent-sync
       openrouter.js        # OpenRouter API client
       soniox.js            # Soniox transcription API client

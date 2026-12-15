@@ -22,6 +22,8 @@ updated: 2026-06-30
 | FR-006: Documentation | `README.md`, `.agent-sync/skills/cc-hub/SKILL.md` | Documentation sections for `hook` and `sync` | ✅ Implemented | 2026-06-30 |
 | FR-007: Tests | `tests/services/agent-sync-hooks.test.ts`, `tests/commands/agent-sync-cli.test.ts` | `@spec FR-007: Isolated hook filesystem tests` | ✅ Implemented | 2026-06-30 |
 
+| FR-008: Install provider compaction hooks | `src/services/agent-sync-hooks.ts` | `@spec FR-008: Resolve compact events by provider` | ✅ Implemented | 2026-12-15 |
+
 ## Acceptance Criteria Mapping
 
 | AC | Test File | Status |
@@ -34,6 +36,8 @@ updated: 2026-06-30
 | AC-006 | `tests/services/agent-sync-hooks.test.ts`, `tests/commands/agent-sync-cli.test.ts` | ✅ |
 | AC-007 | `README.md`, `.agent-sync/skills/cc-hub/SKILL.md` | ✅ |
 | AC-008 | `tests/services/agent-sync-hooks.test.ts`, `tests/commands/agent-sync-cli.test.ts` | ✅ |
+
+| AC-009 | `tests/services/agent-sync-hooks.test.ts` | ✅ |
 
 ## Files Created/Modified
 

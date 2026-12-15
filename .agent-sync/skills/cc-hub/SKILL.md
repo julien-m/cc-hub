@@ -257,8 +257,8 @@ Agent-sync paths:
 - Codex rules: generated managed blocks in `AGENTS.md` / `~/.codex/AGENTS.md`
 - Claude agents: `.claude/agents/*.md` / `~/.claude/agents/*.md`
 - Codex agents: `.codex/agents/*.toml` / `~/.codex/agents/*.toml`
-- Claude hooks: merged `hooks.SessionStart` command entries in `~/.claude/settings.json`
-- Codex hooks: merged `hooks.SessionStart` command entries in `~/.codex/hooks.json`
+- Claude hooks: merged command entries under each declared event in `~/.claude/settings.json`
+- Codex hooks: merged command entries under each declared event in `~/.codex/hooks.json`
 
 Agent `model` behavior: `haiku`, `sonnet`, `opus`, and Claude model IDs are Claude-only and omitted from generated Codex TOML. OpenAI canonical IDs with Codex support render as Codex-native names.
 
@@ -272,7 +272,9 @@ Migration behavior:
 - `--dry-run` reports planned writes without changing files.
 - Existing real provider files/directories are preserved unless `--force` is passed.
 - For rules, run `cc-hub rule repair --dry-run` first. `rule build` and `rule link` without `--force` preserve conflicting local Claude rule files, but non-dry-run `rule repair` may replace conflicting Claude rule files or symlinks while converting legacy copies to canonical agent-sync symlinks; inspect [Claude rules](../../../.claude/rules) and [canonical agent-sync sources](../..), including any canonical rules already present, before running without `--dry-run`.
-- Hook sources are distinct runtime artifacts under `kit/hooks` / `.agent-sync/hooks`, not skills. `hook link` expects `session-start.sh`, `hook.sh`, or `<name>.sh`, then adds a portable `bash '<canonical-script>'` SessionStart command. It preserves existing `PreToolUse`, `Stop`, and unrelated `SessionStart` entries and avoids duplicate commands. Subagents/workers do not automatically inherit parent SessionStart context; briefs must copy the active routing instruction or re-detect the target repo.
+- Use `kit/hooks/<name>/manifest.yaml` to declare `SessionStart`, `PreCompact`, or `PostCompact` through `hooks` entries with `event`, `target` (`auto`, `claude-code`, `codex`) and a package-relative shell script in `command`. Legacy packages use `session-start.sh`, `hook.sh`, or `<name>.sh`; shared SessionStart dispatchers keep their existing binding.
+- `hook unlink <name> --targets all --remove-canonical` also removes the canonical directory symlink and prevents subsequent sync from reinstalling it.
+- Subagents and workers develop their own routing context. Copy the parent routing instruction in their brief or re-detect the target repository.
 
 ### Digest
 

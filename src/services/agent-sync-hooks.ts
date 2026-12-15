@@ -1,4 +1,4 @@
-/** Portable SessionStart hook synchronization for Claude Code and Codex. */
+/** Portable lifecycle hook synchronization for Claude Code and Codex. */
 
 import {
 	existsSync,
@@ -6,13 +6,15 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { type ProviderId, resolveProviders, resolveScopes, type SyncOptions, type SyncScope } from "./agent-sync.ts";
 
 export type HookSyncStatus = "OK" | "MISSING" | "BROKEN" | "LOCAL" | "ERROR";
@@ -35,14 +37,19 @@ interface RuntimePaths {
 }
 
 interface HookCommand {
+	readonly event: HookEvent;
 	readonly command: string;
 	readonly scriptPath: string;
 }
 
 type JsonObject = Record<string, unknown>;
+type SyncMode = "status" | "repair" | "install";
 
 const FEATURE_SPEC = ".specs/features/006-agent-sync-hooks/spec.md";
-const HOOK_EVENT = "SessionStart";
+const HOOK_EVENTS = ["SessionStart", "PreCompact", "PostCompact"] as const;
+type HookEvent = (typeof HOOK_EVENTS)[number];
+const MANIFEST_TARGET = { claude: "claude-code", codex: "codex" } as const;
+type ManifestTarget = "auto" | (typeof MANIFEST_TARGET)[keyof typeof MANIFEST_TARGET];
 const SESSION_START_CANDIDATES = ["session-start.sh", "hook.sh"] as const;
 
 const runtimePaths = (options: SyncOptions = {}): RuntimePaths => {
@@ -63,8 +70,12 @@ const canonicalRoot = (scope: Exclude<SyncScope, "all">, paths: RuntimePaths): s
 	paths.agentSyncRoot ??
 	(scope === "project" ? join(paths.projectDir, ".agent-sync") : join(paths.homeDir, ".agent-sync"));
 
-const hookCanonicalPath = (name: string, scope: Exclude<SyncScope, "all">, paths: RuntimePaths): string =>
-	join(canonicalRoot(scope, paths), "hooks", name);
+const hookCanonicalPath = (name: string, scope: Exclude<SyncScope, "all">, paths: RuntimePaths): string => {
+	if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
+		throw new Error("Hook name must be a single path component");
+	}
+	return join(canonicalRoot(scope, paths), "hooks", name);
+};
 
 const ensureDirectory = (path: string): void => {
 	mkdirSync(path, { recursive: true });
@@ -92,8 +103,8 @@ const resolveInputPath = (path: string, paths: RuntimePaths): string => {
 };
 
 const removeIfAllowed = (path: string, force: boolean | undefined): void => {
-	if (!existsSync(path)) return;
-	const stat = lstatSync(path);
+	const stat = lstatSync(path, { throwIfNoEntry: false });
+	if (!stat) return;
 	if (!stat.isSymbolicLink() && !force) {
 		throw new Error(`${path} already exists and is not a symlink. Re-run with --force to replace it.`);
 	}
@@ -128,17 +139,19 @@ const writeJsonConfig = (configPath: string, config: JsonObject): void => {
 const hookEvents = (config: JsonObject): JsonObject => {
 	const current = config.hooks;
 	if (typeof current === "object" && current !== null && !Array.isArray(current)) return current as JsonObject;
+	if (current !== undefined) throw new Error("Provider hooks must be an object");
 	const hooks: JsonObject = {};
 	config.hooks = hooks;
 	return hooks;
 };
 
-const sessionStartEntries = (config: JsonObject): unknown[] => {
+const eventEntries = (config: JsonObject, event: HookEvent): unknown[] => {
 	const hooks = hookEvents(config);
-	const current = hooks[HOOK_EVENT];
+	const current = hooks[event];
 	if (Array.isArray(current)) return current;
+	if (current !== undefined) throw new Error(`Provider ${event} hooks must be an array`);
 	const entries: unknown[] = [];
-	hooks[HOOK_EVENT] = entries;
+	hooks[event] = entries;
 	return entries;
 };
 
@@ -153,42 +166,39 @@ const commandInEntry = (entry: unknown, command: string): boolean => {
 	});
 };
 
-const hasHookCommand = (config: JsonObject, command: string): boolean => {
+const hasHookCommand = (config: JsonObject, { event, command }: HookCommand): boolean => {
 	const hooks = config.hooks;
 	if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) return false;
-	const entries = (hooks as JsonObject)[HOOK_EVENT];
+	const entries = (hooks as JsonObject)[event];
 	return Array.isArray(entries) && entries.some((entry) => commandInEntry(entry, command));
 };
 
-const removeHookCommand = (config: JsonObject, command: string): boolean => {
+const removeHookCommands = (config: JsonObject, event: HookEvent, matches: (command: string) => boolean): boolean => {
 	const hooks = config.hooks;
 	if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks)) return false;
-	const entries = (hooks as JsonObject)[HOOK_EVENT];
+	const entries = (hooks as JsonObject)[event];
 	if (!Array.isArray(entries)) return false;
-	const next = entries
-		.map((entry) => {
-			if (typeof entry !== "object" || entry === null) return entry;
-			const hookList = (entry as { hooks?: unknown }).hooks;
-			if (!Array.isArray(hookList)) return entry;
-			const keptHooks = hookList.filter((hook) => {
-				if (typeof hook !== "object" || hook === null) return true;
-				const candidate = hook as { type?: unknown; command?: unknown };
-				return !(candidate.type === "command" && candidate.command === command);
-			});
-			return { ...(entry as JsonObject), hooks: keptHooks };
-		})
-		.filter((entry) => {
-			if (typeof entry !== "object" || entry === null) return true;
-			const hookList = (entry as { hooks?: unknown }).hooks;
-			return !Array.isArray(hookList) || hookList.length > 0;
+	let changed = false;
+	const next = entries.flatMap((entry: unknown) => {
+		if (typeof entry !== "object" || entry === null) return [entry];
+		const hookList = (entry as { hooks?: unknown }).hooks;
+		if (!Array.isArray(hookList)) return [entry];
+		const keep = hookList.filter((item: unknown) => {
+			if (typeof item !== "object" || item === null) return true;
+			const candidate = item as { type?: unknown; command?: unknown };
+			return candidate.type !== "command" || typeof candidate.command !== "string" || !matches(candidate.command);
 		});
-	(hooks as JsonObject)[HOOK_EVENT] = next;
-	return next.length !== entries.length || next.some((entry, index) => entry !== entries[index]);
+		if (keep.length === hookList.length) return [entry];
+		changed = true;
+		return keep.length ? [{ ...entry, hooks: keep }] : [];
+	});
+	if (changed) (hooks as JsonObject)[event] = next;
+	return changed;
 };
 
 const appendHookCommand = (config: JsonObject, hook: HookCommand): boolean => {
-	if (hasHookCommand(config, hook.command)) return false;
-	sessionStartEntries(config).push({
+	if (hasHookCommand(config, hook)) return false;
+	eventEntries(config, hook.event).push({
 		matcher: "",
 		hooks: [{ type: "command", command: hook.command, timeout: 10 }],
 	});
@@ -204,11 +214,81 @@ const resolveHookScript = (canonicalPath: string, name: string): string => {
 	return join(canonicalPath, SESSION_START_CANDIDATES[0]);
 };
 
-const expectedHookCommand = (canonicalPath: string, name: string): HookCommand => {
-	// @spec FR-002: Publish SessionStart shell command - .specs/features/006-agent-sync-hooks/spec.md#fr-002
-	const scriptPath = resolveHookScript(canonicalPath, name);
-	return { command: `bash ${shellQuote(scriptPath)}`, scriptPath };
+const hookCommand = (event: HookEvent, scriptPath: string): HookCommand => ({
+	event,
+	command: `bash ${shellQuote(scriptPath)}`,
+	scriptPath,
+});
+
+const isHookEvent = (event: unknown): event is HookEvent =>
+	HOOK_EVENTS.some((supportedEvent) => supportedEvent === event);
+
+const isOutside = (root: string, candidate: string): boolean => {
+	const path = relative(root, candidate);
+	return !path || path === ".." || path.startsWith("../") || isAbsolute(path);
 };
+
+const ownsCommand = (canonicalPath: string, command: string): boolean => {
+	if (!command.startsWith("bash '") || !command.endsWith("'")) return false;
+	const path = command.slice("bash '".length, -1).replaceAll("'\\''", "'");
+	return (
+		isAbsolute(path) &&
+		resolve(path) === path &&
+		!isOutside(canonicalPath, path) &&
+		command === `bash ${shellQuote(path)}`
+	);
+};
+
+const manifestScript = (root: string, command: string): string => {
+	const path = resolve(root, command);
+	if (
+		isAbsolute(command) ||
+		isOutside(root, path) ||
+		(existsSync(path) && isOutside(realpathSync(root), realpathSync(path)))
+	) {
+		throw new Error("Hook manifest commands must name scripts inside their package");
+	}
+	return path;
+};
+
+const expectedHookCommands = (canonicalPath: string, name: string, provider: ProviderId): HookCommand[] => {
+	// @spec FR-002: Publish SessionStart shell command - .specs/features/006-agent-sync-hooks/spec.md#fr-002
+	const legacy = hookCommand("SessionStart", resolveHookScript(canonicalPath, name));
+	const manifest = join(canonicalPath, "manifest.yaml");
+	if (!existsSync(manifest)) return [legacy];
+	// @spec FR-008: Resolve compact events by provider - .specs/features/006-agent-sync-hooks/spec.md#fr-008
+	const parsed = Bun.YAML.parse(readFileSync(manifest, "utf-8")) as { hooks?: unknown } | null;
+	if (!Array.isArray(parsed?.hooks) || !parsed.hooks.length) throw new Error(`${manifest} must declare hooks`);
+
+	const commands = new Map<string, HookCommand>();
+	for (const item of parsed.hooks as unknown[]) {
+		if (typeof item !== "object" || item === null) throw new Error(`Invalid hook declaration in ${manifest}`);
+		const { event, target, command } = item as Record<string, unknown>;
+		if (
+			!isHookEvent(event) ||
+			(target !== "auto" && target !== "claude-code" && target !== "codex") ||
+			typeof command !== "string" ||
+			!command.trim()
+		) {
+			throw new Error(`Invalid event, target or command in ${manifest}`);
+		}
+		const key = `${event}:${target satisfies ManifestTarget}`;
+		if (commands.has(key)) throw new Error(`Duplicate ${event} declaration for ${target} in ${manifest}`);
+		commands.set(key, hookCommand(event, manifestScript(canonicalPath, command)));
+	}
+
+	return HOOK_EVENTS.flatMap((event) => {
+		const shared = commands.get(`${event}:auto`);
+		const specific = commands.get(`${event}:${MANIFEST_TARGET[provider]}`);
+		// Keep the command already installed for shared SessionStart dispatcher packages.
+		const hook = event === "SessionStart" && shared?.scriptPath === legacy.scriptPath ? shared : (specific ?? shared);
+		return hook ? [hook] : [];
+	});
+};
+
+const pointsTo = (link: string, target: string): boolean =>
+	lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() === true &&
+	resolve(dirname(link), readlinkSync(link)) === target;
 
 const ensureCanonicalHook = (
 	pathOrName: string,
@@ -227,7 +307,16 @@ const ensureCanonicalHook = (
 	const name = options.name ?? (stat.isDirectory() ? basename(resolved) : basename(resolved, extname(resolved)));
 	const canonicalPath = hookCanonicalPath(name, scope, paths);
 	if (stat.isDirectory()) {
-		if (resolve(resolved) !== resolve(canonicalPath)) {
+		if (existsSync(join(resolved, "manifest.yaml"))) {
+			for (const provider of resolveProviders(options.targets ?? "all")) {
+				for (const hook of expectedHookCommands(resolved, name, provider.id)) {
+					if (!existsSync(hook.scriptPath) || !statSync(hook.scriptPath).isFile()) {
+						throw new Error(`${hook.event} script missing: ${hook.scriptPath}`);
+					}
+				}
+			}
+		}
+		if (resolved !== canonicalPath && !pointsTo(canonicalPath, resolved)) {
 			removeIfAllowed(canonicalPath, options.force);
 			ensureDirectory(dirname(canonicalPath));
 			symlinkSync(resolved, canonicalPath);
@@ -240,70 +329,55 @@ const ensureCanonicalHook = (
 	return { name, canonicalPath };
 };
 
-const classifyProviderConfig = (configPath: string, hook: HookCommand): Pick<HookSyncEntry, "status" | "detail"> => {
+const providerHookEntries = (
+	name: string,
+	scope: Exclude<SyncScope, "all">,
+	provider: ProviderId,
+	paths: RuntimePaths,
+	mode: SyncMode,
+): HookSyncEntry[] => {
+	const canonicalPath = hookCanonicalPath(name, scope, paths);
+	const { configPath } = hookProviderConfig(provider, paths);
+	const shared = { kind: "hook", name, scope, provider, providerPath: configPath } as const;
 	try {
-		const scriptExists = existsSync(hook.scriptPath);
+		const hooks = expectedHookCommands(canonicalPath, name, provider);
+		if (!hooks.length) return [];
 		const config = readJsonConfig(configPath);
-		const configured = hasHookCommand(config, hook.command);
-		if (configured && scriptExists) return { status: "OK", detail: hook.command };
-		if (configured && !scriptExists) return { status: "BROKEN", detail: `script missing: ${hook.scriptPath}` };
-		if (!configured && scriptExists) return { status: "MISSING", detail: "SessionStart command missing" };
-		return { status: "MISSING", detail: `script missing: ${hook.scriptPath}` };
+		let changed = false;
+		const entries = hooks.map((hook): HookSyncEntry => {
+			const base = { ...shared, targetPath: hook.scriptPath };
+			const scriptExists = existsSync(hook.scriptPath) && statSync(hook.scriptPath).isFile();
+			// @spec FR-003: Merge provider hook config - .specs/features/006-agent-sync-hooks/spec.md#fr-003
+			if (mode !== "status" && scriptExists && appendHookCommand(config, hook)) changed = true;
+			const configured = hasHookCommand(config, hook);
+			if (!scriptExists) {
+				return {
+					...base,
+					status: configured || mode === "install" ? "BROKEN" : "MISSING",
+					detail: `${hook.event} script missing`,
+				};
+			}
+			return configured
+				? { ...base, status: "OK", detail: `${hook.event}: ${hook.command}` }
+				: { ...base, status: "MISSING", detail: `${hook.event} command missing` };
+		});
+		if (changed) writeJsonConfig(configPath, config);
+		return entries;
 	} catch (error) {
-		return { status: "ERROR", detail: error instanceof Error ? error.message : String(error) };
+		if (mode === "install") throw error;
+		return [
+			{
+				...shared,
+				targetPath: canonicalPath,
+				status: "ERROR",
+				detail: error instanceof Error ? error.message : String(error),
+			},
+		];
 	}
-};
-
-const expectedEntry = (
-	name: string,
-	scope: Exclude<SyncScope, "all">,
-	provider: ProviderId,
-	paths: RuntimePaths,
-): HookSyncEntry => {
-	const canonicalPath = hookCanonicalPath(name, scope, paths);
-	const hook = expectedHookCommand(canonicalPath, name);
-	const config = hookProviderConfig(provider, paths);
-	return {
-		kind: "hook",
-		name,
-		scope,
-		provider,
-		providerPath: config.configPath,
-		targetPath: hook.scriptPath,
-		...classifyProviderConfig(config.configPath, hook),
-	};
-};
-
-const writeProviderHook = (
-	name: string,
-	scope: Exclude<SyncScope, "all">,
-	provider: ProviderId,
-	paths: RuntimePaths,
-): HookSyncEntry => {
-	const canonicalPath = hookCanonicalPath(name, scope, paths);
-	const hook = expectedHookCommand(canonicalPath, name);
-	const configInfo = hookProviderConfig(provider, paths);
-	if (!existsSync(hook.scriptPath)) {
-		return {
-			kind: "hook",
-			name,
-			scope,
-			provider,
-			providerPath: configInfo.configPath,
-			targetPath: hook.scriptPath,
-			status: "BROKEN",
-			detail: `script missing: ${hook.scriptPath}`,
-		};
-	}
-	const config = readJsonConfig(configInfo.configPath);
-	// @spec FR-003: Merge provider hook config - .specs/features/006-agent-sync-hooks/spec.md#fr-003
-	appendHookCommand(config, hook);
-	writeJsonConfig(configInfo.configPath, config);
-	return expectedEntry(name, scope, provider, paths);
 };
 
 /**
- * Link a hook source into canonical storage and provider SessionStart configs.
+ * Link a hook source into canonical storage and provider lifecycle hook configs.
  * @param pathOrName Source hook directory/file path or canonical hook name.
  * @param options Sync options controlling canonical scope and provider targets.
  * @returns Provider hook status entries after linking.
@@ -314,7 +388,7 @@ export const linkHook = (pathOrName: string, options: SyncOptions = {}): readonl
 	for (const scope of resolveScopes(options.scope ?? "global")) {
 		const { name } = ensureCanonicalHook(pathOrName, scope, options);
 		for (const provider of resolveProviders(options.targets ?? "all")) {
-			entries.push(writeProviderHook(name, scope, provider.id, paths));
+			entries.push(...providerHookEntries(name, scope, provider.id, paths, "install"));
 		}
 	}
 	return entries;
@@ -337,62 +411,34 @@ export const listHooks = (options: SyncOptions = {}): readonly string[] => {
 };
 
 /**
- * Inspect canonical hooks and provider SessionStart config entries.
+ * Inspect canonical hooks and provider lifecycle hook config entries.
  * @param options Scope, target, and filesystem root options.
  * @returns Provider hook status entries.
  */
-export const statusHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] => {
+const syncHookEntries = (options: SyncOptions, mode: SyncMode): readonly HookSyncEntry[] => {
 	// @spec FR-004: Hook status lifecycle - .specs/features/006-agent-sync-hooks/spec.md#fr-004
 	const paths = runtimePaths(options);
 	const entries: HookSyncEntry[] = [];
 	for (const scope of resolveScopes(options.scope ?? "all")) {
 		for (const name of options.name ? [options.name] : listCanonicalHookNames(scope, paths)) {
 			for (const provider of resolveProviders(options.targets ?? "all")) {
-				entries.push(expectedEntry(name, scope, provider.id, paths));
+				entries.push(...providerHookEntries(name, scope, provider.id, paths, mode));
 			}
 		}
 	}
 	return entries;
 };
 
-/**
- * Repair missing provider SessionStart config entries for canonical hooks.
- * @param options Scope, target, and dry-run options.
- * @returns Provider hook status entries.
- */
-export const repairHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] => {
-	const before = statusHooks(options);
-	if (options.dryRun) return before;
-	const paths = runtimePaths(options);
-	const repaired: HookSyncEntry[] = [];
-	for (const entry of before) {
-		if (entry.status === "MISSING") {
-			repaired.push(writeProviderHook(entry.name, entry.scope, entry.provider, paths));
-			continue;
-		}
-		repaired.push(entry);
-	}
-	return repaired;
-};
+export const statusHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] => syncHookEntries(options, "status");
 
-/**
- * Publish every canonical hook for the selected scopes and providers.
- * @param options Scope and target options.
- * @returns Provider hook status entries.
- */
-export const runHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] => {
+/** Publish missing commands, or inspect only when running a dry run. */
+export const repairHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] =>
+	syncHookEntries(options, options.dryRun ? "status" : "repair");
+
+/** Publish all canonical hooks for the selected scopes and providers. */
+export const runHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] =>
 	// @spec FR-005: Hooks in aggregate sync - .specs/features/006-agent-sync-hooks/spec.md#fr-005
-	const paths = runtimePaths(options);
-	const entries: HookSyncEntry[] = [];
-	for (const scope of resolveScopes(options.scope ?? "all")) {
-		for (const name of listCanonicalHookNames(scope, paths)) {
-			for (const provider of resolveProviders(options.targets ?? "all")) {
-				entries.push(writeProviderHook(name, scope, provider.id, paths));
-			}
-		}
-	}
-	return entries;
-};
+	syncHookEntries(options, "install");
 
 /**
  * Remove provider config entries for one managed hook.
@@ -400,19 +446,42 @@ export const runHooks = (options: SyncOptions = {}): readonly HookSyncEntry[] =>
  * @param options Scope and target options.
  * @returns Provider config paths changed by the unlink.
  */
-export const unlinkHook = (name: string, options: SyncOptions = {}): readonly string[] => {
+export const unlinkHook = (
+	name: string,
+	options: SyncOptions & { readonly removeCanonical?: boolean } = {},
+): readonly string[] => {
 	const paths = runtimePaths(options);
 	const removed: string[] = [];
+	const providers = resolveProviders(options.targets ?? "all");
+	if (options.removeCanonical && providers.length !== resolveProviders("all").length) {
+		throw new Error("Removing a canonical hook link requires all provider targets");
+	}
 	for (const scope of resolveScopes(options.scope ?? "global")) {
 		const canonicalPath = hookCanonicalPath(name, scope, paths);
-		const hook = expectedHookCommand(canonicalPath, name);
-		for (const provider of resolveProviders(options.targets ?? "all")) {
+		const canonical = lstatSync(canonicalPath, { throwIfNoEntry: false });
+		if (options.removeCanonical && canonical && !canonical.isSymbolicLink()) {
+			throw new Error(`Cannot unlink ${canonicalPath} because it is not a symlink`);
+		}
+		for (const provider of providers) {
 			const configInfo = hookProviderConfig(provider.id, paths);
 			const config = readJsonConfig(configInfo.configPath);
-			if (removeHookCommand(config, hook.command)) {
+			let changed = false;
+			if (options.removeCanonical) {
+				for (const event of HOOK_EVENTS) {
+					if (removeHookCommands(config, event, (command) => ownsCommand(canonicalPath, command))) changed = true;
+				}
+			} else {
+				for (const hook of expectedHookCommands(canonicalPath, name, provider.id)) {
+					if (removeHookCommands(config, hook.event, (command) => command === hook.command)) changed = true;
+				}
+			}
+			if (changed) {
 				writeJsonConfig(configInfo.configPath, config);
 				removed.push(configInfo.configPath);
 			}
+		}
+		if (options.removeCanonical) {
+			removeIfAllowed(canonicalPath, false);
 		}
 	}
 	return removed;
